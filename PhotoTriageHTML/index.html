@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoTriage 리뷰</title>
+<style>
+:root {
+  --bg: #f5f5f7; --fg: #1d1d1f; --card: #ffffff; --muted: #6e6e73; --line: #d2d2d7;
+  --accent: #0071e3; --best: #248a3d; --suggest: #d70015; --review: #c93400; --keep: #6e6e73;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1c1e; --fg: #f5f5f7; --card: #2c2c2e; --muted: #98989d; --line: #3a3a3c;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1c1c1e; --fg: #f5f5f7; --card: #2c2c2e; --muted: #98989d; --line: #3a3a3c;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+header {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--line);
+}
+header h1 { font-size: 16px; margin: 0 8px 0 0; }
+.muted { color: var(--muted); }
+button, .btn {
+  font: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg);
+}
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.filters button.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+main { padding: 16px; }
+.empty { text-align: center; color: var(--muted); padding: 80px 16px; line-height: 1.8; }
+.group { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 16px; }
+.group h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.card {
+  position: relative; overflow: hidden; cursor: pointer;
+  border: 2px solid transparent; border-radius: 10px; background: var(--bg);
+}
+.card.sel { border-color: var(--suggest); }
+.card img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; background: #999; }
+.badge {
+  position: absolute; top: 8px; left: 8px;
+  color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+}
+.role-best { background: var(--best); }
+.role-suggest { background: var(--suggest); }
+.role-review { background: var(--review); }
+.role-keep { background: var(--keep); }
+.check {
+  position: absolute; top: 8px; right: 8px;
+  width: 20px; height: 20px; accent-color: var(--suggest); cursor: pointer;
+}
+.info { padding: 8px; }
+.name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reason { font-size: 11px; color: var(--muted); min-height: 2.8em; }
+.meta { font-size: 11px; color: var(--muted); }
+footer {
+  position: sticky; bottom: 0; z-index: 5;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end;
+  padding: 12px 16px; background: var(--card); border-top: 1px solid var(--line);
+}
+footer .count { margin-right: auto; color: var(--muted); }
+code { background: var(--bg); padding: 1px 6px; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>PhotoTriage</h1>
+  <label class="btn primary">불러오기<input id="file" type="file" accept=".json,application/json" hidden></label>
+  <span id="summary" class="muted"></span>
+  <div class="filters" id="filters">
+    <button data-f="all" class="on">전체</button>
+    <button data-f="best">베스트</button>
+    <button data-f="suggest">삭제 제안</button>
+    <button data-f="review">검토</button>
+  </div>
+</header>
+
+<main id="main">
+  <div id="empty" class="empty">
+    triage_data.json 파일을 이 창에 끌어다 놓거나 <b>불러오기</b>를 누르세요.<br>
+    <span class="muted">맥에서 <code>swift run PhotoTriage 사진폴더 --web</code>을 실행하면 이 파일이 만들어집니다.</span>
+  </div>
+</main>
+
+<footer id="footer" hidden>
+  <span id="selCount" class="count"></span>
+  <button id="selAll">삭제 제안 모두 선택</button>
+  <button id="clear">선택 해제</button>
+  <button id="script" class="primary">휴지통 스크립트 저장</button>
+</footer>
+
+<script>
+(function () {
+  // 역할 이름 -> 필터/색상 키
+  const ROLE = { '베스트': 'best', '삭제 제안': 'suggest', '검토': 'review', '유지': 'keep' };
+
+  let data = null;
+  let filter = 'all';
+  const selected = new Set();   // 사진 경로(path) 집합
+
+  const $ = (sel) => document.querySelector(sel);
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function shQuote(s) {
+    return "'" + s.replace(/'/g, "'\\''") + "'";
+  }
+
+  function matches(it) {
+    return filter === 'all' || ROLE[it.role] === filter;
+  }
+
+  function toggle(path) {
+    if (selected.has(path)) selected.delete(path); else selected.add(path);
+    render();
+  }
+
+  function card(it) {
+    const isSel = selected.has(it.path);
+    const c = el('div', 'card' + (isSel ? ' sel' : ''));
+
+    const img = el('img');
+    img.src = it.thumb || '';
+    img.alt = it.name;
+    img.loading = 'lazy';
+
+    const badge = el('span', 'badge role-' + (ROLE[it.role] || 'keep'), it.role);
+
+    const chk = el('input', 'check');
+    chk.type = 'checkbox';
+    chk.checked = isSel;
+    chk.addEventListener('click', (e) => e.stopPropagation());
+    chk.addEventListener('change', () => toggle(it.path));
+
+    const info = el('div', 'info');
+    info.append(
+      el('div', 'name', it.name),
+      el('div', 'reason', it.reason || ''),
+      el('div', 'meta', `점수 ${Number(it.score).toFixed(2)} · 주인공 ${it.mainFaces}명 · ${it.date}`)
+    );
+
+    c.append(img, badge, chk, info);
+    c.addEventListener('click', () => toggle(it.path));
+    return c;
+  }
+
+  function section(title, items) {
+    const shown = items.filter(matches);
+    if (!shown.length) return null;
+    const s = el('section', 'group');
+    s.append(el('h2', '', `${title} · ${shown.length}장`));
+    const grid = el('div', 'grid');
+    shown.forEach((it) => grid.append(card(it)));
+    s.append(grid);
+    return s;
+  }
+
+  function render() {
+    if (!data) return;
+    const main = $('#main');
+    $('#summary').textContent =
+      `전체 ${data.totalCount}장 · 묶음 ${data.groups.length}개 · 삭제 제안 ${data.suggestCount}장 · 검토 ${data.reviewCount}장`;
+
+    main.innerHTML = '';
+    data.groups.forEach((items, i) => {
+      const s = section(`묶음 ${i + 1}`, items);
+      if (s) main.append(s);
+    });
+    const singles = section('단독 사진', data.singles);
+    if (singles) main.append(singles);
+    if (!main.children.length) {
+      main.append(el('div', 'empty', '이 필터에 해당하는 사진이 없습니다.'));
+    }
+
+    $('#footer').hidden = false;
+    $('#selCount').textContent = `선택 ${selected.size}장`;
+    $('#script').disabled = selected.size === 0;
+    $('#clear').disabled = selected.size === 0;
+  }
+
+  function loadFile(file) {
+    if (!file) return;
+    file.text().then((text) => {
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        alert('JSON 파일을 읽을 수 없습니다. triage_data.json 파일을 골라 주세요.');
+        return;
+      }
+      selected.clear();
+      filter = 'all';
+      document.querySelectorAll('#filters button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'all'));
+      $('#empty').hidden = true;
+      render();
+    });
+  }
+
+  $('#file').addEventListener('change', (e) => loadFile(e.target.files[0]));
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    loadFile(e.dataTransfer.files[0]);
+  });
+
+  $('#filters').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    filter = b.dataset.f;
+    document.querySelectorAll('#filters button').forEach((x) => x.classList.toggle('on', x === b));
+    render();
+  });
+
+  $('#selAll').addEventListener('click', () => {
+    if (!data) return;
+    data.groups.forEach((items) => items.forEach((it) => {
+      if (it.role === '삭제 제안') selected.add(it.path);
+    }));
+    render();
+  });
+
+  $('#clear').addEventListener('click', () => {
+    selected.clear();
+    render();
+  });
+
+  // 브라우저는 파일을 직접 지울 수 없으므로, 휴지통으로 옮기는 셸 스크립트를 내려받게 한다
+  $('#script').addEventListener('click', () => {
+    if (!selected.size) return;
+    const lines = [
+      '#!/bin/bash',
+      '# PhotoTriage: 선택한 사진을 휴지통(~/.Trash)으로 옮깁니다. 완전 삭제가 아닙니다.',
+      ...Array.from(selected, (p) => `mv -n -- ${shQuote(p)} "$HOME/.Trash/"`),
+      ''
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+    const a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'trash_selected.sh';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    alert('trash_selected.sh를 저장했습니다.\n터미널에서 다음을 실행하면 선택한 사진이 휴지통으로 옮겨집니다.\n\nbash ~/Downloads/trash_selected.sh');
+  });
+})();
+</script>
+</body>
+</html>
